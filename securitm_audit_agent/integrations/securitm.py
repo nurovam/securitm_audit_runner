@@ -6,7 +6,7 @@ import logging
 import re
 import time
 from typing import Any, Dict, Iterable, List, Optional
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -50,34 +50,86 @@ class SecurITMClient:
             self.session.mount("https://", adapter)
             self.session.mount("http://", adapter)
 
-    def get_assets(self, asset_type_slug: str, fields: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
+    def get_assets(
+        self,
+        asset_type_slug: str,
+        fields: Optional[Iterable[str]] = None,
+        page: Optional[int] = None,
+        per_page: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
         # API выгрузки активов по типу (slug).
-        url = f"{self.base_url}/api/v1/assets/get/{asset_type_slug}"
-        if fields:
-            url = f"{url}?{'&'.join(fields)}"
+        url = self._build_assets_get_url(
+            asset_type_slug,
+            fields=fields,
+            page=page,
+            per_page=per_page,
+        )
         self.logger.debug("SecurITM GET assets url=%s", url)
         response = self.session.get(url, verify=self.verify_ssl, timeout=self.timeout)
         self._raise_for_status(response)
         payload = response.json()
         return self._extract_items(payload)
 
+    def _build_assets_get_url(
+        self,
+        asset_type_slug: str,
+        fields: Optional[Iterable[str]] = None,
+        page: Optional[int] = None,
+        per_page: Optional[int] = None,
+    ) -> str:
+        url = f"{self.base_url}/api/v1/assets/get/{quote(asset_type_slug, safe='')}"
+        query_parts: List[str] = []
+        if fields:
+            query_parts.extend(quote(str(field), safe="") for field in fields)
+        if page is not None:
+            query_parts.append(f"page={int(page)}")
+        if per_page is not None:
+            query_parts.append(f"perPage={int(per_page)}")
+        if query_parts:
+            return f"{url}?{'&'.join(query_parts)}"
+        return url
+
     def find_asset_by_name(
         self,
         asset_type_slug: str,
         name: str,
         name_field: str = "name",
+        page_size: int = 100,
+        max_pages: int = 10,
     ) -> Optional[Dict[str, Any]]:
         requested_fields = ["uuid", "name"]
         if name_field not in requested_fields:
             requested_fields.append(name_field)
 
-        assets = self.get_assets(asset_type_slug, fields=requested_fields)
-        for asset in assets:
-            candidate = asset.get(name_field) or asset.get("name")
-            if not isinstance(candidate, str):
-                continue
-            if candidate.strip().lower() == name.strip().lower():
-                return asset
+        total_scanned = 0
+        for page in range(1, max(1, max_pages) + 1):
+            assets = self.get_assets(
+                asset_type_slug,
+                fields=requested_fields,
+                page=page,
+                per_page=page_size,
+            )
+            if not assets:
+                break
+            total_scanned += len(assets)
+            for asset in assets:
+                candidate = asset.get(name_field) or asset.get("name")
+                if not isinstance(candidate, str):
+                    continue
+                if candidate.strip().lower() == name.strip().lower():
+                    return asset
+            if len(assets) < page_size:
+                break
+        self.logger.debug(
+            "SecurITM asset lookup finished without match asset_type_slug=%s name_field=%s "
+            "name=%s scanned=%s max_pages=%s page_size=%s",
+            asset_type_slug,
+            name_field,
+            name,
+            total_scanned,
+            max_pages,
+            page_size,
+        )
         return None
 
     def import_assets(self, template: str, assets: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -101,12 +153,20 @@ class SecurITMClient:
         asset_name: str,
         visibility_retries: int = 3,
         visibility_backoff: float = 1.0,
+        lookup_page_size: int = 100,
+        lookup_max_pages: int = 10,
     ) -> Dict[str, Any]:
         name = asset_name.strip()
         if not name:
             raise ValueError("Asset name is missing")
 
-        asset = self.find_asset_by_name(asset_type_slug, name, name_field=name_field)
+        asset = self.find_asset_by_name(
+            asset_type_slug,
+            name,
+            name_field=name_field,
+            page_size=lookup_page_size,
+            max_pages=lookup_max_pages,
+        )
         if asset:
             return asset
 
@@ -114,7 +174,13 @@ class SecurITMClient:
         # Повторный поиск после импорта.
         attempts = max(1, visibility_retries)
         for attempt in range(1, attempts + 1):
-            asset = self.find_asset_by_name(asset_type_slug, name, name_field=name_field)
+            asset = self.find_asset_by_name(
+                asset_type_slug,
+                name,
+                name_field=name_field,
+                page_size=lookup_page_size,
+                max_pages=lookup_max_pages,
+            )
             if asset:
                 return asset
             if attempt < attempts and visibility_backoff > 0:
@@ -122,7 +188,8 @@ class SecurITMClient:
         raise RuntimeError(
             "Asset import did not return a visible asset "
             f"(asset_name={name!r}, asset_type_slug={asset_type_slug!r}, "
-            f"name_field={name_field!r}, template={template!r}, attempts={attempts})"
+            f"name_field={name_field!r}, template={template!r}, attempts={attempts}, "
+            f"lookup_page_size={lookup_page_size}, lookup_max_pages={lookup_max_pages})"
         )
 
     def create_task(self, payload: Dict[str, Any]) -> Dict[str, Any]:

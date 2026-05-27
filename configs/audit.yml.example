@@ -77,6 +77,8 @@ securitm:
     import_name_field: "Название"
     visibility_retries: 3
     visibility_backoff: 1.0
+    lookup_page_size: 100
+    lookup_max_pages: 10
     import_fields:
       Название: "{hostname}"
       Hostname: "{hostname}"

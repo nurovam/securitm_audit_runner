@@ -256,6 +256,8 @@ export SECURITM_TOKEN="ВАШ_ТОКЕН"
 - `securitm.assets.import_fields` — поля импорта, обычно через `{hostname}`, `{fqdn}`, `{ip}`.
 - `securitm.assets.visibility_retries` — сколько раз повторить поиск актива после импорта.
 - `securitm.assets.visibility_backoff` — пауза между повторными поисками актива после импорта.
+- `securitm.assets.lookup_page_size` — размер страницы при поиске существующего актива.
+- `securitm.assets.lookup_max_pages` — максимальное число страниц при поиске существующего актива.
 - `securitm.tasks.author_uuid` — UUID автора задачи.
 - `securitm.tasks.responsible_uuid` — UUID ответственного.
 - `securitm.tasks.fallback_output_json` — JSON-файл для задач, которые не удалось синхронизировать с API.

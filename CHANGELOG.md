@@ -11,6 +11,7 @@
 - Добавлен режим `securitm.tasks.deduplicate` для управления предварительным поиском задач.
 - Добавлены `securitm.timeout`, `securitm.retries` и `securitm.retry_backoff`.
 - Добавлены `securitm.assets.visibility_retries` и `securitm.assets.visibility_backoff`.
+- Добавлены `securitm.assets.lookup_page_size` и `securitm.assets.lookup_max_pages`.
 - Добавлены параметры `paths`, `timeout`, `output_limit` для проверки `met_2_3_9_suid_sgid_perms`.
 
 ### Changed
@@ -20,6 +21,7 @@
 - `desc_template` поддерживает реальные переносы строк и legacy-запись с `\n`.
 - Дедупликация задач SecurITM сначала ищет точное имя, затем legacy-имя без квадратных скобок.
 - Если актив не удалось синхронизировать, задачи не создаются, но их payload сохраняется в fallback с причиной `asset_sync_failed`.
+- Поиск актива теперь ограничен постраничным проходом вместо безграничного локального перебора.
 
 ## [0.2.0] - 2026-04-14
 

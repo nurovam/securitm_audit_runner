@@ -238,9 +238,11 @@ def test_find_asset_by_name_requests_minimal_fields(monkeypatch) -> None:
     client = SecurITMClient(base_url="https://example.test", token="token")
     captured = {}
 
-    def _get_assets(asset_type_slug, fields=None):
+    def _get_assets(asset_type_slug, fields=None, page=None, per_page=None):
         captured["asset_type_slug"] = asset_type_slug
         captured["fields"] = fields
+        captured["page"] = page
+        captured["per_page"] = per_page
         return [{"uuid": "asset-1", "Hostname": "host-1"}]
 
     monkeypatch.setattr(client, "get_assets", _get_assets)
@@ -250,13 +252,77 @@ def test_find_asset_by_name_requests_minimal_fields(monkeypatch) -> None:
     assert asset is not None
     assert captured["asset_type_slug"] == "computer-1"
     assert captured["fields"] == ["uuid", "name", "Hostname"]
+    assert captured["page"] == 1
+    assert captured["per_page"] == 100
+
+
+def test_find_asset_by_name_scans_paginated_results(monkeypatch) -> None:
+    client = SecurITMClient(base_url="https://example.test", token="token")
+    calls = []
+
+    def _get_assets(asset_type_slug, fields=None, page=None, per_page=None):
+        calls.append({"page": page, "per_page": per_page})
+        if page == 1:
+            return [{"uuid": "asset-1", "Hostname": "other"}]
+        if page == 2:
+            return [{"uuid": "asset-2", "Hostname": "host-1"}]
+        return []
+
+    monkeypatch.setattr(client, "get_assets", _get_assets)
+
+    asset = client.find_asset_by_name(
+        "computer-1",
+        "host-1",
+        name_field="Hostname",
+        page_size=1,
+        max_pages=3,
+    )
+
+    assert asset is not None
+    assert asset["uuid"] == "asset-2"
+    assert calls == [{"page": 1, "per_page": 1}, {"page": 2, "per_page": 1}]
+
+
+def test_find_asset_by_name_stops_at_max_pages(monkeypatch) -> None:
+    client = SecurITMClient(base_url="https://example.test", token="token")
+    calls = []
+
+    def _get_assets(asset_type_slug, fields=None, page=None, per_page=None):
+        calls.append(page)
+        return [{"uuid": f"asset-{page}", "Hostname": "other"}]
+
+    monkeypatch.setattr(client, "get_assets", _get_assets)
+
+    asset = client.find_asset_by_name(
+        "computer-1",
+        "host-1",
+        name_field="Hostname",
+        page_size=1,
+        max_pages=2,
+    )
+
+    assert asset is None
+    assert calls == [1, 2]
+
+
+def test_build_assets_get_url_preserves_bare_field_params() -> None:
+    client = SecurITMClient(base_url="https://example.test", token="token")
+
+    url = client._build_assets_get_url(
+        "computer-1",
+        fields=["uuid", "Hostname"],
+        page=2,
+        per_page=50,
+    )
+
+    assert url == "https://example.test/api/v1/assets/get/computer-1?uuid&Hostname&page=2&perPage=50"
 
 
 def test_ensure_asset_retries_visibility_after_import(monkeypatch) -> None:
     client = SecurITMClient(base_url="https://example.test", token="token")
     calls = {"find": 0, "import": 0, "sleep": 0}
 
-    def _find_asset(asset_type_slug, name, name_field="name"):
+    def _find_asset(asset_type_slug, name, name_field="name", page_size=100, max_pages=10):
         calls["find"] += 1
         if calls["find"] >= 3:
             return {"uuid": "asset-1", "name": name}

@@ -365,6 +365,8 @@ def main() -> None:
     import_fields = assets_cfg.get("import_fields", {})
     visibility_retries = int(assets_cfg.get("visibility_retries", 3))
     visibility_backoff = float(assets_cfg.get("visibility_backoff", 1.0))
+    lookup_page_size = int(assets_cfg.get("lookup_page_size", 100))
+    lookup_max_pages = int(assets_cfg.get("lookup_max_pages", 10))
 
     if not asset_type_slug or not import_template:
         logging.error("securitm.assets.asset_type_slug or import_template is missing")
@@ -398,6 +400,8 @@ def main() -> None:
             asset_name=asset_name,
             visibility_retries=visibility_retries,
             visibility_backoff=visibility_backoff,
+            lookup_page_size=lookup_page_size,
+            lookup_max_pages=lookup_max_pages,
         )
     except (requests.RequestException, RuntimeError, ValueError) as exc:
         tasks_cfg = securitm_cfg.get("tasks", {})
