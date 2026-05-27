@@ -63,6 +63,28 @@ python -m securitm_audit_agent -c configs/audit.yml -o audit-report.json
 python -m securitm_audit_agent --dry-run
 ```
 
+## Готовый Сценарий Для Скринкаста
+
+Для записи demo не обязательно собирать команды вручную.
+В репозитории есть отдельный набор файлов:
+
+- `configs/audit.screencast.yml.example`
+- `scripts/screencast_demo.sh`
+- `docs/SCREENCAST_SCENARIO.md`
+
+Быстрый старт:
+
+```bash
+cp configs/audit.screencast.yml.example configs/audit.screencast.yml
+./scripts/screencast_demo.sh prepare
+./scripts/screencast_demo.sh dry-run
+./scripts/screencast_demo.sh local
+./scripts/screencast_demo.sh api
+./scripts/screencast_demo.sh api-repeat
+```
+
+Полный сценарий и ожидаемые шаги описаны в `docs/SCREENCAST_SCENARIO.md`.
+
 ## Установка пакета
 
 Минимальная установка без PDF:
