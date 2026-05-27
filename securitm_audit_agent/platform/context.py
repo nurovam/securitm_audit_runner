@@ -23,8 +23,15 @@ class CommandResult:
 
 
 class AuditContext:
-    def __init__(self, agent_version: str) -> None:
+    def __init__(
+        self,
+        agent_version: str,
+        command_timeout: int | float | None = 30,
+        command_output_limit: int | None = 200_000,
+    ) -> None:
         self.agent_version = agent_version
+        self.command_timeout = command_timeout
+        self.command_output_limit = command_output_limit
         self._host_facts = self._collect_host_facts()
 
     @property
@@ -51,21 +58,51 @@ class AuditContext:
         except (FileNotFoundError, NotADirectoryError, PermissionError):
             return None
 
-    def run_cmd(self, args: list[str]) -> CommandResult:
+    def run_cmd(
+        self,
+        args: list[str],
+        timeout: int | float | None = None,
+        output_limit: int | None = None,
+    ) -> CommandResult:
         # Унифицированный запуск команд с захватом stdout/stderr.
-        completed = subprocess.run(
-            args,
-            check=False,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+        effective_timeout = self.command_timeout if timeout is None else timeout
+        effective_output_limit = self.command_output_limit if output_limit is None else output_limit
+        try:
+            completed = subprocess.run(
+                args,
+                check=False,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=effective_timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            stdout = exc.stdout or ""
+            stderr = exc.stderr or ""
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode("utf-8", errors="replace")
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", errors="replace")
+            return CommandResult(
+                args=args,
+                returncode=124,
+                stdout=self._limit_output(stdout, effective_output_limit),
+                stderr=self._limit_output(
+                    f"Command timed out after {effective_timeout}s\n{stderr}",
+                    effective_output_limit,
+                ),
+            )
         return CommandResult(
             args=args,
             returncode=completed.returncode,
-            stdout=completed.stdout or "",
-            stderr=completed.stderr or "",
+            stdout=self._limit_output(completed.stdout or "", effective_output_limit),
+            stderr=self._limit_output(completed.stderr or "", effective_output_limit),
         )
+
+    def _limit_output(self, value: str, limit: int | None) -> str:
+        if limit is None or limit <= 0 or len(value) <= limit:
+            return value
+        return value[:limit] + "\n...(truncated)"
 
     def _collect_host_facts(self) -> Dict[str, Any]:
         # Сбор базовых сведений о хосте для отчета.

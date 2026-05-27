@@ -4,17 +4,28 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urljoin
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 
 class SecurITMClient:
     _STATUS_PREFIX_RE = re.compile(r"^\[(?P<status>[A-Z]+)\]\s+(?P<rest>.+)$")
     _HOST_LINE_RE = re.compile(r"^Host:\s*(?P<host>.+)$", re.MULTILINE)
 
-    def __init__(self, base_url: str, token: str, verify_ssl: bool = True, timeout: int = 30) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        verify_ssl: bool = True,
+        timeout: int = 30,
+        retries: int = 0,
+        retry_backoff: float = 0.5,
+    ) -> None:
         self.logger = logging.getLogger(__name__)
         self.base_url = base_url.rstrip("/")
         self.verify_ssl = verify_ssl
@@ -26,6 +37,18 @@ class SecurITMClient:
                 "Accept": "application/json",
             }
         )
+        if retries > 0:
+            retry = Retry(
+                total=retries,
+                connect=retries,
+                read=0,
+                status=0,
+                backoff_factor=retry_backoff,
+                allowed_methods=frozenset({"GET"}),
+            )
+            adapter = HTTPAdapter(max_retries=retry)
+            self.session.mount("https://", adapter)
+            self.session.mount("http://", adapter)
 
     def get_assets(self, asset_type_slug: str, fields: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
         # API выгрузки активов по типу (slug).
@@ -76,6 +99,8 @@ class SecurITMClient:
         template: str,
         import_fields: Dict[str, Any],
         asset_name: str,
+        visibility_retries: int = 3,
+        visibility_backoff: float = 1.0,
     ) -> Dict[str, Any]:
         name = asset_name.strip()
         if not name:
@@ -87,10 +112,18 @@ class SecurITMClient:
 
         self.import_assets(template, [import_fields])
         # Повторный поиск после импорта.
-        asset = self.find_asset_by_name(asset_type_slug, name, name_field=name_field)
-        if asset:
-            return asset
-        raise RuntimeError("Asset import did not return a visible asset")
+        attempts = max(1, visibility_retries)
+        for attempt in range(1, attempts + 1):
+            asset = self.find_asset_by_name(asset_type_slug, name, name_field=name_field)
+            if asset:
+                return asset
+            if attempt < attempts and visibility_backoff > 0:
+                time.sleep(visibility_backoff)
+        raise RuntimeError(
+            "Asset import did not return a visible asset "
+            f"(asset_name={name!r}, asset_type_slug={asset_type_slug!r}, "
+            f"name_field={name_field!r}, template={template!r}, attempts={attempts})"
+        )
 
     def create_task(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         # В облаке создание задач идёт через отдельный endpoint /create.
@@ -146,23 +179,46 @@ class SecurITMClient:
         return self._extract_items(payload)
 
     def find_open_task(self, name: str, host_name: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        task = self._find_open_task_by_filter_name(name, expected_name=name, host_name=host_name)
+        if task:
+            return task
+
+        normalized = self._normalize_task_name(name)
+        if normalized != name:
+            return self._find_open_task_by_filter_name(
+                normalized,
+                expected_name=name,
+                host_name=host_name,
+            )
+        return None
+
+    def _find_open_task_by_filter_name(
+        self,
+        filter_name: str,
+        expected_name: str,
+        host_name: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
         filters: Dict[str, Any] = {
             "fields": [
-                {"name": self._normalize_task_name(name), "op": "eq"},
+                {"name": filter_name, "op": "eq"},
                 {"is_done": 0, "op": "eq"},
             ]
         }
         tasks = self.get_tasks(filters=filters, per_page=100)
         for task in tasks:
-            if self._task_matches(task, name, host_name):
+            if self._task_matches(task, expected_name, host_name):
                 return task
         return None
 
-    def create_task_if_missing(self, payload: Dict[str, Any]) -> tuple[Dict[str, Any], bool]:
+    def create_task_if_missing(
+        self,
+        payload: Dict[str, Any],
+        deduplicate: bool = True,
+    ) -> tuple[Dict[str, Any], bool]:
         name = str(payload.get("name") or "").strip()
         host_name = self._extract_host_from_desc(payload.get("desc"))
 
-        if name:
+        if deduplicate and name:
             existing = self.find_open_task(name, host_name=host_name)
             if existing:
                 return existing, False

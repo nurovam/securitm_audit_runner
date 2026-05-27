@@ -24,4 +24,9 @@ class AuditContextProtocol(Protocol):
 
     def list_dir(self, path: str) -> Optional[list[str]]: ...
 
-    def run_cmd(self, args: list[str]) -> CommandResultProtocol: ...
+    def run_cmd(
+        self,
+        args: list[str],
+        timeout: int | float | None = None,
+        output_limit: int | None = None,
+    ) -> CommandResultProtocol: ...

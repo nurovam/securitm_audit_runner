@@ -38,6 +38,28 @@ def test_create_task_if_missing_returns_created_task_object(monkeypatch) -> None
     assert task["uuid"] == "task-created"
 
 
+def test_create_task_if_missing_can_skip_precheck_lookup(monkeypatch) -> None:
+    client = SecurITMClient(base_url="https://example.test", token="token")
+    payload = {
+        "name": "[FAIL] check",
+        "assets": ["asset-uuid"],
+    }
+    calls = {"lookup": 0}
+
+    def _find_open_task(name, host_name=None):
+        calls["lookup"] += 1
+        return {"uuid": "task-existing"}
+
+    monkeypatch.setattr(client, "find_open_task", _find_open_task)
+    monkeypatch.setattr(client, "create_task", lambda task_payload: {"uuid": "task-created"})
+
+    task, created = client.create_task_if_missing(payload, deduplicate=False)
+
+    assert calls["lookup"] == 0
+    assert created is True
+    assert task["uuid"] == "task-created"
+
+
 def test_create_task_if_missing_returns_created_marker_when_post_returns_task_list(monkeypatch) -> None:
     client = SecurITMClient(base_url="https://example.test", token="token")
     payload = {
@@ -107,7 +129,7 @@ def test_find_open_task_accepts_filtered_result_and_matches_host_from_desc(monke
     assert task is not None
     assert task["uuid"] == "task-existing"
     assert calls[0]["filters"]["fields"] == [
-        {"name": "FAIL check", "op": "eq"},
+        {"name": "[FAIL] check", "op": "eq"},
         {"is_done": 0, "op": "eq"},
     ]
     assert calls[0]["per_page"] == 100
@@ -129,11 +151,30 @@ def test_find_open_task_uses_name_and_status_filters_without_asset(monkeypatch) 
     assert task is not None
     assert task["uuid"] == "task-existing"
     assert calls[0]["filters"]["fields"] == [
-        {"name": "FAIL check", "op": "eq"},
+        {"name": "[FAIL] check", "op": "eq"},
         {"is_done": 0, "op": "eq"},
     ]
     assert calls[0]["per_page"] == 100
     assert len(calls) == 1
+
+
+def test_find_open_task_falls_back_to_normalized_name(monkeypatch) -> None:
+    client = SecurITMClient(base_url="https://example.test", token="token")
+    calls = []
+
+    def _get_tasks(filters=None, page=1, per_page=100):
+        calls.append(filters["fields"][0]["name"])
+        if len(calls) == 1:
+            return []
+        return [{"uuid": "task-existing", "name": "FAIL check", "is_done": False}]
+
+    monkeypatch.setattr(client, "get_tasks", _get_tasks)
+
+    task = client.find_open_task("[FAIL] check")
+
+    assert task is not None
+    assert task["uuid"] == "task-existing"
+    assert calls == ["[FAIL] check", "FAIL check"]
 
 
 def test_task_match_normalizes_bracketed_status_prefix() -> None:
@@ -209,6 +250,67 @@ def test_find_asset_by_name_requests_minimal_fields(monkeypatch) -> None:
     assert asset is not None
     assert captured["asset_type_slug"] == "computer-1"
     assert captured["fields"] == ["uuid", "name", "Hostname"]
+
+
+def test_ensure_asset_retries_visibility_after_import(monkeypatch) -> None:
+    client = SecurITMClient(base_url="https://example.test", token="token")
+    calls = {"find": 0, "import": 0, "sleep": 0}
+
+    def _find_asset(asset_type_slug, name, name_field="name"):
+        calls["find"] += 1
+        if calls["find"] >= 3:
+            return {"uuid": "asset-1", "name": name}
+        return None
+
+    def _import_assets(template, assets):
+        calls["import"] += 1
+        return {"ok": True}
+
+    monkeypatch.setattr(client, "find_asset_by_name", _find_asset)
+    monkeypatch.setattr(client, "import_assets", _import_assets)
+    def _sleep(value):
+        calls["sleep"] += 1
+
+    monkeypatch.setattr("securitm_audit_agent.integrations.securitm.time.sleep", _sleep)
+
+    asset = client.ensure_asset(
+        asset_type_slug="computer-1",
+        name_field="name",
+        template="Template",
+        import_fields={"name": "host-1"},
+        asset_name="host-1",
+        visibility_retries=3,
+        visibility_backoff=0.1,
+    )
+
+    assert asset["uuid"] == "asset-1"
+    assert calls == {"find": 3, "import": 1, "sleep": 1}
+
+
+def test_ensure_asset_error_includes_context_when_asset_not_visible(monkeypatch) -> None:
+    client = SecurITMClient(base_url="https://example.test", token="token")
+
+    monkeypatch.setattr(client, "find_asset_by_name", lambda *args, **kwargs: None)
+    monkeypatch.setattr(client, "import_assets", lambda *args, **kwargs: {"ok": True})
+
+    try:
+        client.ensure_asset(
+            asset_type_slug="computer-1",
+            name_field="Hostname",
+            template="Template",
+            import_fields={"Hostname": "host-1"},
+            asset_name="host-1",
+            visibility_retries=1,
+            visibility_backoff=0,
+        )
+    except RuntimeError as exc:
+        message = str(exc)
+    else:
+        raise AssertionError("Expected RuntimeError")
+
+    assert "asset_name='host-1'" in message
+    assert "asset_type_slug='computer-1'" in message
+    assert "template='Template'" in message
 
 
 def test_get_tasks_extracts_data_objects(monkeypatch) -> None:
