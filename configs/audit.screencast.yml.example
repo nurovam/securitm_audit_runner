@@ -1,0 +1,42 @@
+# Скопируйте этот файл в configs/audit.screencast.yml и заполните значения под демо/скринкаст.
+# Профиль сокращён до нескольких проверок, чтобы показать dry-run, локальный запуск,
+# создание отчётов и повторный запуск с переиспользованием открытых задач.
+audit:
+  checks:
+    builtin: false
+    enabled:
+      - met_2_1_2_ssh_root_login
+      - met_2_2_1_su_wheel_restriction
+      - met_2_4_1_kernel_dmesg_restrict
+  plugins:
+    - "securitm_audit_agent.plugins.met_rekom_linux"
+  output:
+    json: "audit-report.screencast.json"
+    pdf: "audit-report.screencast.pdf"
+    pdf_font_path: "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+securitm:
+  enabled: false
+  base_url: "https://service.securitm.ru"
+  token_env: "SECURITM_TOKEN"
+  verify_ssl: true
+  assets:
+    asset_type_slug: "computer-xxx"
+    import_template: "Audit Agent Computers"
+    name_field: "name"
+    import_name_field: "Название"
+    import_fields:
+      Название: "{hostname}"
+      Hostname: "{hostname}"
+      IP: "{ip}"
+  tasks:
+    enabled: true
+    author_name: "audit_agent"
+    author_uuid: ""
+    responsible_uuid: ""
+    fallback_output_json: "securitm-task-fallback.screencast.json"
+    priority: 2
+    deadline_days: 7
+    name_template: "[{status}] {check_id}"
+    desc_template: "Author: {author}\\nHost: {hostname}\\nCheck: {check_id}\\nStatus: {status}\\nMessage: {message}\\nEvidence: {evidence}\\nRemediation: {remediation}"
+    desc_max_length: 5000
