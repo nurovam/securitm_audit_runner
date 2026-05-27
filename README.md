@@ -117,7 +117,15 @@ python -m securitm_audit_agent -c configs/audit.yml --dry-run
 - `-o`, `--output` — путь к JSON-отчёту. Переопределяет `audit.output.json`.
 - `--no-api` — отключить интеграцию с SecurITM.
 - `--dry-run` — вывести список проверок и выйти.
+- `--version` — вывести версию агента и выйти.
 - `-v`, `--verbose` — уровень логирования. Поддерживаются `-v` и `-vv`.
+
+Проверка версии:
+
+```bash
+python -m securitm_audit_agent --version
+# securitm-audit 0.2.0
+```
 
 ## Конфигурация
 
@@ -143,6 +151,20 @@ configs/audit.yml
 - `audit.output.json` — путь к JSON-отчёту.
 - `audit.output.pdf` — путь к PDF-отчёту.
 - `audit.output.pdf_font_path` — путь к TTF-шрифту с кириллицей.
+- `audit.runtime.command_timeout` — общий timeout команд ОС в секундах.
+- `audit.runtime.command_output_limit` — лимит stdout/stderr для команд ОС.
+
+Для тяжёлых проверок можно задавать отдельные параметры. Например:
+
+```yaml
+audit:
+  params:
+    met_2_3_9_suid_sgid_perms:
+      paths:
+        - "/"
+      timeout: 60
+      output_limit: 200000
+```
 
 ## PDF
 
@@ -204,18 +226,32 @@ export SECURITM_TOKEN="ВАШ_ТОКЕН"
 Основные поля:
 - `securitm.base_url` — адрес сервиса, для облака `https://service.securitm.ru`.
 - `securitm.token_env` — имя переменной окружения с токеном.
+- `securitm.timeout` — timeout HTTP-запросов к SecurITM в секундах.
+- `securitm.retries` — количество повторов для безопасных `GET`-запросов.
+- `securitm.retry_backoff` — backoff между повторами.
 - `securitm.assets.asset_type_slug` — slug типа актива.
 - `securitm.assets.import_template` — шаблон импорта.
 - `securitm.assets.import_fields` — поля импорта, обычно через `{hostname}`, `{fqdn}`, `{ip}`.
+- `securitm.assets.visibility_retries` — сколько раз повторить поиск актива после импорта.
+- `securitm.assets.visibility_backoff` — пауза между повторными поисками актива после импорта.
 - `securitm.tasks.author_uuid` — UUID автора задачи.
 - `securitm.tasks.responsible_uuid` — UUID ответственного.
 - `securitm.tasks.fallback_output_json` — JSON-файл для задач, которые не удалось синхронизировать с API.
+- `securitm.tasks.deduplicate` — искать открытую задачу перед созданием. Если `true`, токену нужны права `Задачи -> просмотр` и `Задачи -> создание`. Если `false`, агент сразу создаёт задачи и не делает предварительный `GET`.
+
+Дедупликация сначала ищет задачу по точному имени, а затем по legacy-формату без квадратных скобок. Это нужно для совместимости с задачами, созданными предыдущими версиями агента.
+
+Задачи создаются только после успешной привязки к активу. Если актив не найден или импорт актива завершился ошибкой, задачи не отправляются в SecurITM, а их payload сохраняется в `securitm.tasks.fallback_output_json` с причиной `asset_sync_failed`. Это сохраняет бизнес-логику: каждая задача должна указывать, на каком активе выполнять исправление.
+
+Практическое замечание: для облачного API SecurITM в этом проекте используется endpoint создания задач `/api/v2/tasks/create`. В публичной документации может встречаться `/api/v2/tasks`, но в текущем рабочем сценарии менять endpoint не нужно.
 
 ## Известные ограничения
 
 - CLI по умолчанию работает и от `configs/audit.yml.example`, но для реальной локальной настройки и интеграции нужен собственный `configs/audit.yml`.
 - Создание задач в SecurITM пока нельзя считать полностью надёжным: облачный API в разных сценариях ведёт себя нестабильно.
 - При сбое task API агент может сохранить неотправленные payload в `securitm-task-fallback.json` для ручной обработки.
+- Если актив не синхронизировался, задачи не создаются, потому что связь с активом обязательна для процесса закрытия задач.
+- Если включён `securitm.tasks.deduplicate`, API-токен должен иметь право просмотра задач, иначе предварительный поиск может вернуть 403.
 - Часть baseline-checks остаётся ручной и возвращает `SKIP`.
 - Часть baseline-checks может давать шумные `FAIL` на системных аккаунтах и специфичных системных путях.
 

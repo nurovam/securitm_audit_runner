@@ -43,5 +43,10 @@ class FakeContext:
             return None
         return list(items)
 
-    def run_cmd(self, args: list[str]) -> FakeCommandResult:
+    def run_cmd(
+        self,
+        args: list[str],
+        timeout: int | float | None = None,
+        output_limit: int | None = None,
+    ) -> FakeCommandResult:
         return FakeCommandResult(args=args)

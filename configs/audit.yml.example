@@ -52,17 +52,31 @@ audit:
     json: "audit-report.json"
     pdf: "audit-report.pdf"
     pdf_font_path: "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+  runtime:
+    command_timeout: 30
+    command_output_limit: 200000
+  params:
+    met_2_3_9_suid_sgid_perms:
+      paths:
+        - "/"
+      timeout: 60
+      output_limit: 200000
 
 securitm:
   enabled: false
   base_url: "https://service.securitm.ru"
   token_env: "SECURITM_TOKEN"
   verify_ssl: true
+  timeout: 30
+  retries: 1
+  retry_backoff: 0.5
   assets:
     asset_type_slug: "computer-xxx"
     import_template: "Audit Agent Computers"
     name_field: "name"
     import_name_field: "Название"
+    visibility_retries: 3
+    visibility_backoff: 1.0
     import_fields:
       Название: "{hostname}"
       Hostname: "{hostname}"
@@ -73,8 +87,16 @@ securitm:
     author_uuid: ""
     responsible_uuid: ""
     fallback_output_json: "securitm-task-fallback.json"
+    deduplicate: true
     priority: 2
     deadline_days: 7
     name_template: "[{status}] {check_id}"
-    desc_template: "Author: {author}\\nHost: {hostname}\\nCheck: {check_id}\\nStatus: {status}\\nMessage: {message}\\nEvidence: {evidence}\\nRemediation: {remediation}"
+    desc_template: |
+      Author: {author}
+      Host: {hostname}
+      Check: {check_id}
+      Status: {status}
+      Message: {message}
+      Evidence: {evidence}
+      Remediation: {remediation}
     desc_max_length: 5000

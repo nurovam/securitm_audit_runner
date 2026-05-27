@@ -5,7 +5,13 @@ import json
 import logging
 from types import SimpleNamespace
 
-from securitm_audit_agent.cli import _sync_fail_tasks, _write_unsynced_tasks
+from securitm_audit_agent.cli import (
+    _build_asset_blocked_tasks,
+    _build_task_payload,
+    _render_fields,
+    _sync_fail_tasks,
+    _write_unsynced_tasks,
+)
 from securitm_audit_agent.core import Status
 
 
@@ -13,9 +19,11 @@ class FakeTaskClient:
     def __init__(self, created: bool) -> None:
         self.created = created
         self.payloads = []
+        self.deduplicate = []
 
-    def create_task_if_missing(self, payload):
+    def create_task_if_missing(self, payload, deduplicate=True):
         self.payloads.append(payload)
+        self.deduplicate.append(deduplicate)
         return {"uuid": "task-1"}, self.created
 
 
@@ -39,6 +47,33 @@ def test_sync_fail_tasks_logs_created_task(caplog) -> None:
 
     assert "Created task for check_created" in caplog.text
     assert len(client.payloads) == 1
+    assert client.deduplicate == [True]
+
+
+def test_sync_fail_tasks_can_skip_deduplication() -> None:
+    report = SimpleNamespace(
+        results=[
+            SimpleNamespace(
+                check_id="check_created",
+                status=Status.FAIL,
+                message="msg",
+                evidence="evidence",
+                remediation="fix",
+                severity="high",
+            )
+        ]
+    )
+    client = FakeTaskClient(created=True)
+
+    _sync_fail_tasks(
+        client,
+        report,
+        {"author_name": "agent", "deduplicate": False},
+        {"hostname": "host"},
+        "asset-1",
+    )
+
+    assert client.deduplicate == [False]
 
 
 def test_sync_fail_tasks_logs_existing_task_without_false_success(caplog) -> None:
@@ -65,7 +100,7 @@ def test_sync_fail_tasks_logs_existing_task_without_false_success(caplog) -> Non
 
 
 class FailingTaskClient:
-    def create_task_if_missing(self, payload):
+    def create_task_if_missing(self, payload, deduplicate=True):
         raise RuntimeError("api failed")
 
 
@@ -102,3 +137,70 @@ def test_write_unsynced_tasks_writes_json_file(tmp_path) -> None:
 
     payload = json.loads(output_path.read_text(encoding="utf-8"))
     assert payload["tasks"][0]["check_id"] == "check-1"
+
+
+def test_build_asset_blocked_tasks_keeps_fail_payloads_without_creating_tasks() -> None:
+    report = SimpleNamespace(
+        results=[
+            SimpleNamespace(
+                check_id="check_failed",
+                status=Status.FAIL,
+                message="msg",
+                evidence="evidence",
+                remediation="fix",
+                severity="high",
+            ),
+            SimpleNamespace(
+                check_id="check_ok",
+                status=Status.OK,
+                message="ok",
+                evidence=None,
+                remediation="",
+                severity="low",
+            ),
+        ]
+    )
+
+    blocked = _build_asset_blocked_tasks(
+        report,
+        {"author_name": "agent"},
+        {"hostname": "host"},
+        "asset sync failed",
+    )
+
+    assert len(blocked) == 1
+    assert blocked[0]["reason"] == "asset_sync_failed"
+    assert blocked[0]["error"] == "asset sync failed"
+    assert "assets" not in blocked[0]["payload"]
+
+
+def test_render_fields_keeps_unknown_placeholders() -> None:
+    rendered = _render_fields(
+        {"Название": "{hostname}", "Unknown": "{missing}"},
+        {"hostname": "host-1"},
+    )
+
+    assert rendered == {"Название": "host-1", "Unknown": "{missing}"}
+
+
+def test_task_payload_decodes_newlines_in_templates() -> None:
+    result = SimpleNamespace(
+        check_id="check_created",
+        status=Status.FAIL,
+        message="msg",
+        evidence="evidence",
+        remediation="fix",
+        severity="high",
+    )
+
+    payload = _build_task_payload(
+        result,
+        {
+            "author_name": "agent",
+            "desc_template": "Host: {hostname}\\nUnknown: {missing}",
+        },
+        {"hostname": "host"},
+        None,
+    )
+
+    assert payload["desc"] == "Host: host\nUnknown: {missing}"

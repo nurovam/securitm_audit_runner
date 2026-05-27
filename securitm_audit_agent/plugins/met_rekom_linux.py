@@ -443,12 +443,29 @@ class MetSuidSgidPermsCheck(MetCheck):
     )
 
     def check(self, ctx: AuditContextProtocol, params: Dict[str, object]) -> AuditResult:
-        cmd = ["find", "/", "-xdev", "-type", "f", "-perm", "/6000", "-perm", "/0022", "-print"]
-        result = ctx.run_cmd(cmd)
-        if result.returncode not in {0, 1}:
-            return self._result(Status.SKIP, "find failed for SUID/SGID scan", None)
+        paths_raw = params.get("paths", ["/"])
+        if isinstance(paths_raw, str):
+            paths = [paths_raw]
+        elif isinstance(paths_raw, list):
+            paths = [str(item) for item in paths_raw if str(item)]
+        else:
+            paths = ["/"]
 
-        bad = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        timeout = params.get("timeout")
+        output_limit = params.get("output_limit")
+        timeout_value = float(timeout) if timeout is not None else None
+        output_limit_value = int(output_limit) if output_limit is not None else None
+
+        bad: List[str] = []
+        for path in paths:
+            cmd = ["find", path, "-xdev", "-type", "f", "-perm", "/6000", "-perm", "/0022", "-print"]
+            result = ctx.run_cmd(cmd, timeout=timeout_value, output_limit=output_limit_value)
+            if result.returncode == 124:
+                return self._result(Status.SKIP, f"find timed out for SUID/SGID scan: {path}", result.stderr)
+            if result.returncode not in {0, 1}:
+                return self._result(Status.SKIP, f"find failed for SUID/SGID scan: {path}", result.stderr)
+
+            bad.extend(line.strip() for line in result.stdout.splitlines() if line.strip())
         if bad:
             evidence = "; ".join(bad[:5])
             if len(bad) > 5:

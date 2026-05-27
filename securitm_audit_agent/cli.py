@@ -37,6 +37,11 @@ from securitm_audit_agent.core import AuditRunner, CheckRegistry, Status
 from securitm_audit_agent.platform import AuditContext
 
 
+class _SafeFormatValues(dict):
+    def __missing__(self, key: str) -> str:
+        return "{" + key + "}"
+
+
 def _get_nested(config: Mapping[str, Any], path: list[str], default: Any) -> Any:
     """
     Безопасно достаёт вложенное значение из конфига по пути ключей.
@@ -57,12 +62,17 @@ def _render_fields(fields: Dict[str, Any], values: Dict[str, Any]) -> Dict[str, 
     Остальные типы (числа/булевы/вложенные структуры) оставляем как есть.
     """
     rendered: Dict[str, Any] = {}
+    safe_values = _SafeFormatValues(values)
     for key, value in fields.items():
         if isinstance(value, str):
-            rendered[key] = value.format_map(values)
+            rendered[key] = _decode_template(value).format_map(safe_values)
         else:
             rendered[key] = value
     return rendered
+
+
+def _decode_template(value: str) -> str:
+    return value.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "\t")
 
 
 def _build_task_payload(
@@ -92,8 +102,9 @@ def _build_task_payload(
         "severity": result.severity,
     }
 
-    name = name_template.format_map(values)
-    desc = desc_template.format_map(values)
+    safe_values = _SafeFormatValues(values)
+    name = _decode_template(name_template).format_map(safe_values)
+    desc = _decode_template(desc_template).format_map(safe_values)
     if len(desc) > desc_max_length:
         desc = desc[:desc_max_length]
 
@@ -159,7 +170,10 @@ def _sync_fail_tasks(
         payload = _build_task_payload(result, tasks_cfg, host, asset_uuid)
         logging.debug("Task sync payload for %s: %s", result.check_id, json.dumps(payload, ensure_ascii=False))
         try:
-            _task, created = client.create_task_if_missing(payload)
+            _task, created = client.create_task_if_missing(
+                payload,
+                deduplicate=bool(tasks_cfg.get("deduplicate", True)),
+            )
         except requests.HTTPError as exc:
             logging.error("Failed to sync task for %s: %s", result.check_id, exc)
             unsynced.append(
@@ -193,6 +207,29 @@ def _sync_fail_tasks(
     return unsynced
 
 
+def _build_asset_blocked_tasks(
+    report,
+    tasks_cfg: Mapping[str, Any],
+    host: Mapping[str, Any],
+    error: str,
+) -> List[Dict[str, Any]]:
+    blocked: List[Dict[str, Any]] = []
+    for result in report.results:
+        if result.status != Status.FAIL:
+            continue
+        payload = _build_task_payload(result, tasks_cfg, host, asset_uuid=None)
+        blocked.append(
+            {
+                "check_id": result.check_id,
+                "host": dict(host),
+                "payload": payload,
+                "error": error,
+                "reason": "asset_sync_failed",
+            }
+        )
+    return blocked
+
+
 def _write_unsynced_tasks(path: str, tasks: List[Dict[str, Any]]) -> None:
     Path(path).write_text(
         json.dumps({"generated_at": date.today().isoformat(), "tasks": tasks}, ensure_ascii=False, indent=2),
@@ -201,11 +238,12 @@ def _write_unsynced_tasks(path: str, tasks: List[Dict[str, Any]]) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Linux audit runner (core)")
+    parser = argparse.ArgumentParser(prog="securitm-audit", description="Linux audit runner (core)")
     parser.add_argument("-c", "--config", default="configs/audit.yml")
     parser.add_argument("-o", "--output", default=None)
     parser.add_argument("--no-api", action="store_true", help="Disable SecurITM API integration")
     parser.add_argument("--dry-run", action="store_true", help="Print planned checks and exit")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("-v", "--verbose", action="count", default=0)
     args = parser.parse_args()
 
@@ -252,7 +290,14 @@ def main() -> None:
             print(f"- {check_id}")
         return
 
-    ctx = AuditContext(agent_version=__version__)
+    runtime_cfg = _get_nested(config, ["audit", "runtime"], {})
+    command_timeout = _get_nested(runtime_cfg, ["command_timeout"], 30)
+    command_output_limit = _get_nested(runtime_cfg, ["command_output_limit"], 200_000)
+    ctx = AuditContext(
+        agent_version=__version__,
+        command_timeout=command_timeout,
+        command_output_limit=command_output_limit,
+    )
     runner = AuditRunner(registry)
     report = runner.run(ctx, enabled_checks, params)
 
@@ -298,9 +343,19 @@ def main() -> None:
         sys.exit(2)
 
     verify_ssl = bool(securitm_cfg.get("verify_ssl", True))
+    api_timeout = int(securitm_cfg.get("timeout", 30))
+    api_retries = int(securitm_cfg.get("retries", 0))
+    api_retry_backoff = float(securitm_cfg.get("retry_backoff", 0.5))
     from securitm_audit_agent.integrations import SecurITMClient
 
-    client = SecurITMClient(base_url=base_url, token=token, verify_ssl=verify_ssl)
+    client = SecurITMClient(
+        base_url=base_url,
+        token=token,
+        verify_ssl=verify_ssl,
+        timeout=api_timeout,
+        retries=api_retries,
+        retry_backoff=api_retry_backoff,
+    )
 
     assets_cfg = securitm_cfg.get("assets", {})
     asset_type_slug = assets_cfg.get("asset_type_slug")
@@ -308,6 +363,8 @@ def main() -> None:
     name_field = assets_cfg.get("name_field", "name")
     import_name_field = assets_cfg.get("import_name_field")
     import_fields = assets_cfg.get("import_fields", {})
+    visibility_retries = int(assets_cfg.get("visibility_retries", 3))
+    visibility_backoff = float(assets_cfg.get("visibility_backoff", 1.0))
 
     if not asset_type_slug or not import_template:
         logging.error("securitm.assets.asset_type_slug or import_template is missing")
@@ -339,9 +396,28 @@ def main() -> None:
             template=import_template,
             import_fields=rendered_fields,
             asset_name=asset_name,
+            visibility_retries=visibility_retries,
+            visibility_backoff=visibility_backoff,
         )
     except (requests.RequestException, RuntimeError, ValueError) as exc:
-        logging.error("Failed to sync asset with SecurITM: %s", exc)
+        tasks_cfg = securitm_cfg.get("tasks", {})
+        logging.error(
+            "Failed to sync asset with SecurITM; tasks were not created "
+            "because asset binding is required. asset_name=%s asset_type_slug=%s "
+            "import_template=%s error=%s",
+            asset_name,
+            asset_type_slug,
+            import_template,
+            exc,
+        )
+        fallback_output_path = tasks_cfg.get("fallback_output_json")
+        blocked_tasks = _build_asset_blocked_tasks(report, tasks_cfg, ctx.host_facts, str(exc))
+        if blocked_tasks and fallback_output_path:
+            _write_unsynced_tasks(str(fallback_output_path), blocked_tasks)
+            logging.warning(
+                "Asset-blocked task payloads saved to %s; fix asset sync and rerun",
+                fallback_output_path,
+            )
         return
     asset_uuid = asset.get("uuid")
 
