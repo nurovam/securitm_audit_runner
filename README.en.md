@@ -175,9 +175,18 @@ export SECURITM_TOKEN="YOUR_TOKEN"
 Important config keys:
 - `securitm.base_url`
 - `securitm.token_env`
+- `securitm.timeout`
+- `securitm.retries`
+- `securitm.retry_backoff`
+- `securitm.fail_on_sync_error`
 - `securitm.assets.asset_type_slug`
 - `securitm.assets.import_template`
 - `securitm.assets.import_fields`
+- `securitm.assets.visibility_retries`
+- `securitm.assets.visibility_backoff`
+- `securitm.assets.lookup_page_size`
+- `securitm.assets.lookup_max_pages`
+- `securitm.assets.lookup_max_items`
 - `securitm.tasks.author_uuid`
 - `securitm.tasks.responsible_uuid`
 - `securitm.tasks.fallback_output_json`
@@ -186,17 +195,30 @@ Important config keys:
 - `securitm.tasks.rate_limit_backoff`
 - `securitm.tasks.request_batch_size`
 - `securitm.tasks.request_batch_pause`
+- `securitm.tasks.local_lock_dir`
+
+The config is validated before checks and API calls start. String values such as
+`"false"` are not accepted as booleans, and negative retry/timeout values fail fast.
 
 Every `FAIL` result is still created as a separate task, so each check can keep its own
 status and metrics. If SecurITM returns `429 Too Many Requests`, the agent retries the
-same task after `Retry-After` or a configured backoff. It can also pause after each
-`request_batch_size` task submissions; for the current cloud scenario, `20` is the
-recommended starting point.
+same task after `Retry-After` or a configured backoff. Safe transient API scenarios also
+use bounded retry/backoff. The agent can pause after each `request_batch_size` task
+submission; for the current cloud scenario, `20` is the recommended starting point.
+
+Deduplication uses a local lock for `task name + host`, then searches existing open tasks
+by exact name and legacy normalized name. This reduces duplicate creation during parallel
+runs on the same host. For distributed runs across different hosts, use a single scheduler
+or server-side idempotency if SecurITM supports it.
+
+JSON reports and fallback task files are written with file mode `0600` because they may
+contain host facts, paths, usernames and audit evidence. If `securitm.fail_on_sync_error`
+is `true`, asset/task synchronization failures make the CLI exit with a non-zero code.
 
 ## Known Limitations
 
 - The CLI can bootstrap from `configs/audit.yml.example`, but a real local `configs/audit.yml` is still required for customized runs and API integration.
-- SecurITM task creation is not fully reliable yet because the cloud API behavior does not always match the public documentation.
+- SecurITM task creation is protected by retry/backoff, fallback files, local locking and pre-create lookup, but final compatibility must still be validated against the target staging API.
 - When the task API fails, the agent can save unsynced task payloads into `securitm-task-fallback.json` for manual follow-up.
 - Some baseline checks are intentionally manual and return `SKIP`.
 - Some baseline checks may be noisy on system accounts and system-owned paths.

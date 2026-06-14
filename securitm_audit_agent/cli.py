@@ -33,7 +33,7 @@ import requests
 
 from securitm_audit_agent import __version__
 from securitm_audit_agent.checks import register_builtin_checks
-from securitm_audit_agent.config import load_config, resolve_config_path
+from securitm_audit_agent.config import ConfigValidationError, load_config, resolve_config_path, validate_config
 from securitm_audit_agent.core import AuditRunner, CheckRegistry, Status
 from securitm_audit_agent.platform import AuditContext
 
@@ -151,6 +151,16 @@ def _load_plugins(registry: CheckRegistry, plugins: Any) -> None:
         register(registry)
 
 
+def _validate_enabled_checks(registry: CheckRegistry, enabled_checks: Any) -> List[str]:
+    plan = list(enabled_checks) if enabled_checks else list(registry.ids())
+    missing = [check_id for check_id in plan if check_id not in registry.ids()]
+    if missing:
+        available = ", ".join(sorted(registry.ids()))
+        missing_text = ", ".join(missing)
+        raise ValueError(f"Unknown check_id(s): {missing_text}. Available: {available}")
+    return plan
+
+
 def _sync_fail_tasks(
     client,
     report,
@@ -185,6 +195,7 @@ def _sync_fail_tasks(
                 deduplicate=bool(tasks_cfg.get("deduplicate", True)),
                 rate_limit_retries=rate_limit_retries,
                 rate_limit_backoff=rate_limit_backoff,
+                local_lock_dir=tasks_cfg.get("local_lock_dir"),
             )
         except requests.HTTPError as exc:
             logging.error("Failed to sync task for %s: %s", result.check_id, exc)
@@ -256,10 +267,17 @@ def _build_asset_blocked_tasks(
 
 
 def _write_unsynced_tasks(path: str, tasks: List[Dict[str, Any]]) -> None:
-    Path(path).write_text(
-        json.dumps({"generated_at": date.today().isoformat(), "tasks": tasks}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    _write_json_file(path, {"generated_at": date.today().isoformat(), "tasks": tasks}, mode=0o600)
+
+
+def _write_json_file(path: str, payload: Mapping[str, Any], mode: int = 0o600) -> None:
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    target = Path(path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    fd = os.open(target, flags, mode)
+    os.fchmod(fd, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
 
 
 def main() -> None:
@@ -281,8 +299,8 @@ def main() -> None:
 
     try:
         config_path, used_example = resolve_config_path(args.config)
-        config = load_config(config_path)
-    except (FileNotFoundError, RuntimeError, ValueError) as exc:
+        config = validate_config(load_config(config_path))
+    except (FileNotFoundError, RuntimeError, ValueError, ConfigValidationError) as exc:
         logging.error("%s", exc)
         sys.exit(2)
 
@@ -307,9 +325,13 @@ def main() -> None:
 
     enabled_checks = _get_nested(config, ["audit", "checks", "enabled"], None)
     params = _get_nested(config, ["audit", "params"], {})
+    try:
+        plan = _validate_enabled_checks(registry, enabled_checks)
+    except ValueError as exc:
+        logging.error("%s", exc)
+        sys.exit(2)
 
     if args.dry_run:
-        plan = enabled_checks or list(registry.ids())
         print("Planned checks:")
         for check_id in plan:
             print(f"- {check_id}")
@@ -324,14 +346,11 @@ def main() -> None:
         command_output_limit=command_output_limit,
     )
     runner = AuditRunner(registry)
-    report = runner.run(ctx, enabled_checks, params)
+    report = runner.run(ctx, plan, params)
 
     output_path = args.output or _get_nested(config, ["audit", "output", "json"], None)
     if output_path:
-        Path(output_path).write_text(
-            json.dumps(report.to_dict(), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        _write_json_file(str(output_path), report.to_dict(), mode=0o600)
         logging.info("Report saved to %s", output_path)
 
     pdf_output_path = _get_nested(config, ["audit", "output", "pdf"], None)
@@ -368,9 +387,12 @@ def main() -> None:
         sys.exit(2)
 
     verify_ssl = bool(securitm_cfg.get("verify_ssl", True))
-    api_timeout = int(securitm_cfg.get("timeout", 30))
+    if not verify_ssl:
+        logging.warning("SecurITM TLS verification is disabled; do not use verify_ssl=false in production")
+    api_timeout = securitm_cfg.get("timeout", 30)
     api_retries = int(securitm_cfg.get("retries", 0))
     api_retry_backoff = float(securitm_cfg.get("retry_backoff", 0.5))
+    fail_on_sync_error = bool(securitm_cfg.get("fail_on_sync_error", True))
     from securitm_audit_agent.integrations import SecurITMClient
 
     client = SecurITMClient(
@@ -390,6 +412,9 @@ def main() -> None:
     import_fields = assets_cfg.get("import_fields", {})
     visibility_retries = int(assets_cfg.get("visibility_retries", 3))
     visibility_backoff = float(assets_cfg.get("visibility_backoff", 1.0))
+    lookup_page_size = int(assets_cfg.get("lookup_page_size", 100))
+    lookup_max_pages = int(assets_cfg.get("lookup_max_pages", 10))
+    lookup_max_items = int(assets_cfg.get("lookup_max_items", 1000))
 
     if not asset_type_slug or not import_template:
         logging.error("securitm.assets.asset_type_slug or import_template is missing")
@@ -423,6 +448,9 @@ def main() -> None:
             asset_name=asset_name,
             visibility_retries=visibility_retries,
             visibility_backoff=visibility_backoff,
+            lookup_page_size=lookup_page_size,
+            lookup_max_pages=lookup_max_pages,
+            lookup_max_items=lookup_max_items,
         )
     except (requests.RequestException, RuntimeError, ValueError) as exc:
         tasks_cfg = securitm_cfg.get("tasks", {})
@@ -443,6 +471,8 @@ def main() -> None:
                 "Asset-blocked task payloads saved to %s; fix asset sync and rerun",
                 fallback_output_path,
             )
+        if fail_on_sync_error:
+            sys.exit(1)
         return
     asset_uuid = asset.get("uuid")
 
@@ -455,6 +485,8 @@ def main() -> None:
     if unsynced_tasks and fallback_output_path:
         _write_unsynced_tasks(str(fallback_output_path), unsynced_tasks)
         logging.warning("Unsynced task payloads saved to %s", fallback_output_path)
+    if unsynced_tasks and fail_on_sync_error:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -238,9 +238,11 @@ def test_find_asset_by_name_requests_minimal_fields(monkeypatch) -> None:
     client = SecurITMClient(base_url="https://example.test", token="token")
     captured = {}
 
-    def _get_assets(asset_type_slug, fields=None):
+    def _get_assets(asset_type_slug, fields=None, page=None, per_page=None):
         captured["asset_type_slug"] = asset_type_slug
         captured["fields"] = fields
+        captured["page"] = page
+        captured["per_page"] = per_page
         return [{"uuid": "asset-1", "Hostname": "host-1"}]
 
     monkeypatch.setattr(client, "get_assets", _get_assets)
@@ -250,13 +252,22 @@ def test_find_asset_by_name_requests_minimal_fields(monkeypatch) -> None:
     assert asset is not None
     assert captured["asset_type_slug"] == "computer-1"
     assert captured["fields"] == ["uuid", "name", "Hostname"]
+    assert captured["page"] == 1
+    assert captured["per_page"] == 100
 
 
 def test_ensure_asset_retries_visibility_after_import(monkeypatch) -> None:
     client = SecurITMClient(base_url="https://example.test", token="token")
     calls = {"find": 0, "import": 0, "sleep": 0}
 
-    def _find_asset(asset_type_slug, name, name_field="name"):
+    def _find_asset(
+        asset_type_slug,
+        name,
+        name_field="name",
+        lookup_page_size=100,
+        lookup_max_pages=10,
+        lookup_max_items=1000,
+    ):
         calls["find"] += 1
         if calls["find"] >= 3:
             return {"uuid": "asset-1", "name": name}
@@ -334,6 +345,52 @@ def test_get_tasks_extracts_data_objects(monkeypatch) -> None:
     tasks = client.get_tasks()
 
     assert tasks == [{"uuid": "task-1", "name": "Task 1"}]
+
+
+def test_get_assets_retries_after_rate_limit_without_socket(monkeypatch) -> None:
+    client = SecurITMClient(base_url="https://example.test", token="token", retries=1, retry_backoff=0)
+    calls = []
+
+    class _RateLimitedResponse:
+        content = b"1"
+        headers = {"Retry-After": "0"}
+        status_code = 429
+        url = "https://example.test/api/v1/assets/get/computer-1"
+        text = '{"error":"rate limited"}'
+
+        def json(self):
+            return {"error": "rate limited"}
+
+    class _OkResponse:
+        content = b"1"
+        headers = {}
+        status_code = 200
+        url = "https://example.test/api/v1/assets/get/computer-1"
+        text = '{"data":[{"uuid":"asset-1","name":"host-1"}]}'
+
+        def json(self):
+            return {"data": [{"uuid": "asset-1", "name": "host-1"}]}
+
+    responses = [_RateLimitedResponse(), _OkResponse()]
+
+    def _get(url, **kwargs):
+        calls.append({"url": url, "kwargs": kwargs})
+        return responses.pop(0)
+
+    def _raise_for_status(response):
+        if response.status_code == 429:
+            raise requests.HTTPError("rate limited", response=response)
+
+    monkeypatch.setattr(client.session, "get", _get)
+    monkeypatch.setattr(client, "_raise_for_status", _raise_for_status)
+    monkeypatch.setattr("securitm_audit_agent.integrations.securitm.time.sleep", lambda value: None)
+
+    assets = client.get_assets("computer-1", fields=["uuid", "name"], page=1, per_page=100)
+
+    assert assets == [{"uuid": "asset-1", "name": "host-1"}]
+    assert len(calls) == 2
+    assert calls[0]["url"] == "https://example.test/api/v1/assets/get/computer-1?uuid&name"
+    assert calls[0]["kwargs"]["params"] == {"page": 1, "perPage": 100}
 
 
 def test_create_task_returns_raw_payload_when_response_has_no_task_object(monkeypatch) -> None:

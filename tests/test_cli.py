@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import stat
 from types import SimpleNamespace
 
 from securitm_audit_agent.cli import (
@@ -29,6 +30,7 @@ class FakeTaskClient:
         deduplicate=True,
         rate_limit_retries=0,
         rate_limit_backoff=30.0,
+        local_lock_dir=None,
     ):
         self.payloads.append(payload)
         self.deduplicate.append(deduplicate)
@@ -116,6 +118,7 @@ class FailingTaskClient:
         deduplicate=True,
         rate_limit_retries=0,
         rate_limit_backoff=30.0,
+        local_lock_dir=None,
     ):
         raise RuntimeError("api failed")
 
@@ -222,6 +225,7 @@ def test_write_unsynced_tasks_writes_json_file(tmp_path) -> None:
 
     payload = json.loads(output_path.read_text(encoding="utf-8"))
     assert payload["tasks"][0]["check_id"] == "check-1"
+    assert stat.S_IMODE(output_path.stat().st_mode) == 0o600
 
 
 def test_build_asset_blocked_tasks_keeps_fail_payloads_without_creating_tasks() -> None:
