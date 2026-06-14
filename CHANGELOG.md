@@ -9,6 +9,7 @@
 - Добавлен CLI-флаг `--version`.
 - Добавлены `audit.runtime.command_timeout` и `audit.runtime.command_output_limit`.
 - Добавлен режим `securitm.tasks.deduplicate` для управления предварительным поиском задач.
+- Добавлена обработка `429 Too Many Requests` при создании задач SecurITM с повторами и паузой после пачки отправок.
 - Добавлены `securitm.timeout`, `securitm.retries` и `securitm.retry_backoff`.
 - Добавлены `securitm.assets.visibility_retries` и `securitm.assets.visibility_backoff`.
 - Добавлены параметры `paths`, `timeout`, `output_limit` для проверки `met_2_3_9_suid_sgid_perms`.

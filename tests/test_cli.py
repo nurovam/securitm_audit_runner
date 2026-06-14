@@ -20,10 +20,20 @@ class FakeTaskClient:
         self.created = created
         self.payloads = []
         self.deduplicate = []
+        self.rate_limit_retries = []
+        self.rate_limit_backoff = []
 
-    def create_task_if_missing(self, payload, deduplicate=True):
+    def create_task_if_missing(
+        self,
+        payload,
+        deduplicate=True,
+        rate_limit_retries=0,
+        rate_limit_backoff=30.0,
+    ):
         self.payloads.append(payload)
         self.deduplicate.append(deduplicate)
+        self.rate_limit_retries.append(rate_limit_retries)
+        self.rate_limit_backoff.append(rate_limit_backoff)
         return {"uuid": "task-1"}, self.created
 
 
@@ -100,7 +110,13 @@ def test_sync_fail_tasks_logs_existing_task_without_false_success(caplog) -> Non
 
 
 class FailingTaskClient:
-    def create_task_if_missing(self, payload, deduplicate=True):
+    def create_task_if_missing(
+        self,
+        payload,
+        deduplicate=True,
+        rate_limit_retries=0,
+        rate_limit_backoff=30.0,
+    ):
         raise RuntimeError("api failed")
 
 
@@ -127,6 +143,75 @@ def test_sync_fail_tasks_returns_unsynced_payloads_on_error(caplog) -> None:
     assert unsynced[0]["payload"]["assets"] == ["asset-1"]
     assert "api failed" in unsynced[0]["error"]
     assert "Failed to sync task for check_failed" in caplog.text
+
+
+def test_sync_fail_tasks_passes_rate_limit_settings() -> None:
+    report = SimpleNamespace(
+        results=[
+            SimpleNamespace(
+                check_id="check_failed",
+                status=Status.FAIL,
+                message="msg",
+                evidence="evidence",
+                remediation="fix",
+                severity="high",
+            )
+        ]
+    )
+    client = FakeTaskClient(created=True)
+
+    _sync_fail_tasks(
+        client,
+        report,
+        {
+            "author_name": "agent",
+            "deduplicate": False,
+            "rate_limit_retries": 5,
+            "rate_limit_backoff": 12,
+        },
+        {"hostname": "host"},
+        "asset-1",
+    )
+
+    assert client.deduplicate == [False]
+    assert client.rate_limit_retries == [5]
+    assert client.rate_limit_backoff == [12.0]
+
+
+def test_sync_fail_tasks_pauses_after_configured_request_batch(monkeypatch) -> None:
+    report = SimpleNamespace(
+        results=[
+            SimpleNamespace(
+                check_id=f"check_failed_{index}",
+                status=Status.FAIL,
+                message=f"msg {index}",
+                evidence=f"evidence {index}",
+                remediation="fix",
+                severity="high",
+            )
+            for index in range(3)
+        ]
+    )
+    client = FakeTaskClient(created=True)
+    sleeps = []
+
+    monkeypatch.setattr("securitm_audit_agent.cli.time.sleep", sleeps.append)
+
+    _sync_fail_tasks(
+        client,
+        report,
+        {
+            "author_name": "agent",
+            "deduplicate": False,
+            "request_batch_size": 2,
+            "request_batch_pause": 7,
+        },
+        {"hostname": "host"},
+        "asset-1",
+    )
+
+    assert len(client.payloads) == 3
+    assert sleeps == [7.0]
 
 
 def test_write_unsynced_tasks_writes_json_file(tmp_path) -> None:

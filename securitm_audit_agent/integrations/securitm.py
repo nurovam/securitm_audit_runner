@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import time
+from email.utils import parsedate_to_datetime
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urljoin
 
@@ -125,8 +126,34 @@ class SecurITMClient:
             f"name_field={name_field!r}, template={template!r}, attempts={attempts})"
         )
 
-    def create_task(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def create_task(
+        self,
+        payload: Dict[str, Any],
+        rate_limit_retries: int = 0,
+        rate_limit_backoff: float = 30.0,
+    ) -> Dict[str, Any]:
         # В облаке создание задач идёт через отдельный endpoint /create.
+        attempts = max(0, rate_limit_retries) + 1
+        for attempt in range(1, attempts + 1):
+            try:
+                return self._post_task_once(payload)
+            except requests.HTTPError as exc:
+                response = exc.response
+                status_code = getattr(response, "status_code", None)
+                if status_code != 429 or attempt >= attempts:
+                    raise
+                delay = self._retry_delay(response, rate_limit_backoff, attempt)
+                self.logger.warning(
+                    "SecurITM task create rate-limited; retrying in %.1fs (attempt %s/%s)",
+                    delay,
+                    attempt + 1,
+                    attempts,
+                )
+                if delay > 0:
+                    time.sleep(delay)
+        raise RuntimeError("unreachable task create retry state")
+
+    def _post_task_once(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v2/tasks/create"
         self.logger.debug("SecurITM POST tasks payload=%s", self._short_json(payload))
         response = self.session.post(
@@ -158,6 +185,19 @@ class SecurITMClient:
         )
         self._raise_for_status(response)
         return response.json() if response.content else {}
+
+    def _retry_delay(self, response: requests.Response, fallback: float, attempt: int) -> float:
+        retry_after = response.headers.get("Retry-After") if getattr(response, "headers", None) else None
+        if retry_after:
+            try:
+                return max(0.0, float(retry_after))
+            except ValueError:
+                try:
+                    retry_at = parsedate_to_datetime(retry_after)
+                    return max(0.0, retry_at.timestamp() - time.time())
+                except (TypeError, ValueError, OverflowError):
+                    pass
+        return max(0.0, fallback) * attempt
 
     def get_tasks(
         self,
@@ -214,6 +254,8 @@ class SecurITMClient:
         self,
         payload: Dict[str, Any],
         deduplicate: bool = True,
+        rate_limit_retries: int = 0,
+        rate_limit_backoff: float = 30.0,
     ) -> tuple[Dict[str, Any], bool]:
         name = str(payload.get("name") or "").strip()
         host_name = self._extract_host_from_desc(payload.get("desc"))
@@ -223,7 +265,11 @@ class SecurITMClient:
             if existing:
                 return existing, False
 
-        created = self.create_task(payload)
+        created = self.create_task(
+            payload,
+            rate_limit_retries=rate_limit_retries,
+            rate_limit_backoff=rate_limit_backoff,
+        )
         created_task = self._extract_task_object(created)
         if created_task:
             return created_task, True

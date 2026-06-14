@@ -181,6 +181,17 @@ Important config keys:
 - `securitm.tasks.author_uuid`
 - `securitm.tasks.responsible_uuid`
 - `securitm.tasks.fallback_output_json`
+- `securitm.tasks.deduplicate`
+- `securitm.tasks.rate_limit_retries`
+- `securitm.tasks.rate_limit_backoff`
+- `securitm.tasks.request_batch_size`
+- `securitm.tasks.request_batch_pause`
+
+Every `FAIL` result is still created as a separate task, so each check can keep its own
+status and metrics. If SecurITM returns `429 Too Many Requests`, the agent retries the
+same task after `Retry-After` or a configured backoff. It can also pause after each
+`request_batch_size` task submissions; for the current cloud scenario, `20` is the
+recommended starting point.
 
 ## Known Limitations
 

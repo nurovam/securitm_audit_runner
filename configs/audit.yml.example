@@ -88,6 +88,11 @@ securitm:
     responsible_uuid: ""
     fallback_output_json: "securitm-task-fallback.json"
     deduplicate: true
+    # Keep every FAIL as a separate task, but handle SecurITM 429 rate limits.
+    rate_limit_retries: 3
+    rate_limit_backoff: 60
+    request_batch_size: 20
+    request_batch_pause: 60
     priority: 2
     deadline_days: 7
     name_template: "[{status}] {check_id}"

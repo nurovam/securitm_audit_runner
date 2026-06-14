@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import sys
+import time
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
@@ -162,17 +163,28 @@ def _sync_fail_tasks(
     Возвращает список задач, которые не удалось синхронизировать с API и которые
     можно сохранить в fallback-файл для ручной обработки.
     """
+    fail_results = [result for result in report.results if result.status == Status.FAIL]
     unsynced: List[Dict[str, Any]] = []
-    for result in report.results:
-        if result.status != Status.FAIL:
-            continue
+    rate_limit_retries = int(tasks_cfg.get("rate_limit_retries", 3))
+    rate_limit_backoff = float(tasks_cfg.get("rate_limit_backoff", 30.0))
+    request_batch_size = int(tasks_cfg.get("request_batch_size", 20))
+    request_batch_pause = float(tasks_cfg.get("request_batch_pause", 60.0))
 
+    for index, result in enumerate(fail_results, start=1):
         payload = _build_task_payload(result, tasks_cfg, host, asset_uuid)
-        logging.debug("Task sync payload for %s: %s", result.check_id, json.dumps(payload, ensure_ascii=False))
+        logging.debug(
+            "Task sync payload summary check_id=%s name=%s has_asset=%s desc_length=%s",
+            result.check_id,
+            payload.get("name"),
+            bool(payload.get("assets")),
+            len(str(payload.get("desc") or "")),
+        )
         try:
             _task, created = client.create_task_if_missing(
                 payload,
                 deduplicate=bool(tasks_cfg.get("deduplicate", True)),
+                rate_limit_retries=rate_limit_retries,
+                rate_limit_backoff=rate_limit_backoff,
             )
         except requests.HTTPError as exc:
             logging.error("Failed to sync task for %s: %s", result.check_id, exc)
@@ -204,6 +216,19 @@ def _sync_fail_tasks(
                 "Task for %s already exists and is still open; skipping duplicate creation",
                 result.check_id,
             )
+
+        if (
+            request_batch_size > 0
+            and request_batch_pause > 0
+            and index < len(fail_results)
+            and index % request_batch_size == 0
+        ):
+            logging.info(
+                "SecurITM task sync pause %.1fs after %s task requests",
+                request_batch_pause,
+                index,
+            )
+            time.sleep(request_batch_pause)
     return unsynced
 
 

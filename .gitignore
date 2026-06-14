@@ -41,3 +41,5 @@ securitm-task-fallback.screencast.json
 *.pdf
 configs/audit.yml
 configs/audit.screencast.yml
+
+.ai/
