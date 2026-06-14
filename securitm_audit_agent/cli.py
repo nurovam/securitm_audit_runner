@@ -162,13 +162,24 @@ def _sync_fail_tasks(
     Возвращает список задач, которые не удалось синхронизировать с API и которые
     можно сохранить в fallback-файл для ручной обработки.
     """
+    batch_create = bool(tasks_cfg.get("batch_create", False))
+    batch_payload_key = str(tasks_cfg.get("batch_payload_key", "tasks") or "tasks")
+    if batch_create:
+        return _sync_fail_tasks_batch(client, report, tasks_cfg, host, asset_uuid, batch_payload_key)
+
     unsynced: List[Dict[str, Any]] = []
     for result in report.results:
         if result.status != Status.FAIL:
             continue
 
         payload = _build_task_payload(result, tasks_cfg, host, asset_uuid)
-        logging.debug("Task sync payload for %s: %s", result.check_id, json.dumps(payload, ensure_ascii=False))
+        logging.debug(
+            "Task sync payload summary check_id=%s name=%s has_asset=%s desc_length=%s",
+            result.check_id,
+            payload.get("name"),
+            bool(payload.get("assets")),
+            len(str(payload.get("desc") or "")),
+        )
         try:
             _task, created = client.create_task_if_missing(
                 payload,
@@ -205,6 +216,52 @@ def _sync_fail_tasks(
                 result.check_id,
             )
     return unsynced
+
+
+def _sync_fail_tasks_batch(
+    client,
+    report,
+    tasks_cfg: Mapping[str, Any],
+    host: Mapping[str, Any],
+    asset_uuid: Optional[str],
+    payload_key: str,
+) -> List[Dict[str, Any]]:
+    payloads: List[Dict[str, Any]] = []
+    task_records: List[Dict[str, Any]] = []
+    for result in report.results:
+        if result.status != Status.FAIL:
+            continue
+        payload = _build_task_payload(result, tasks_cfg, host, asset_uuid)
+        payloads.append(payload)
+        task_records.append(
+            {
+                "check_id": result.check_id,
+                "host": dict(host),
+                "payload": payload,
+            }
+        )
+
+    if not payloads:
+        return []
+
+    if tasks_cfg.get("deduplicate", True):
+        logging.warning(
+            "SecurITM batch task creation skips per-task deduplication; "
+            "disable batch_create if strict duplicate avoidance is required"
+        )
+    logging.debug("Task batch sync payload summary count=%s key=%s", len(payloads), payload_key)
+
+    try:
+        client.create_tasks(payloads, payload_key=payload_key)
+    except requests.HTTPError as exc:
+        logging.error("Failed to sync task batch: %s", exc)
+        return [{**record, "error": str(exc)} for record in task_records]
+    except (requests.RequestException, RuntimeError, ValueError) as exc:
+        logging.error("Failed to sync task batch: %s", exc)
+        return [{**record, "error": str(exc)} for record in task_records]
+
+    logging.info("Created task batch with %s tasks", len(payloads))
+    return []
 
 
 def _build_asset_blocked_tasks(

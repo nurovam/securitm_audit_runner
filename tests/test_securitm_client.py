@@ -421,3 +421,49 @@ def test_create_task_reposts_after_redirect(monkeypatch) -> None:
         "https://example.test/api/v2/tasks/create",
         "https://example.test/api/v2/tasks/",
     ]
+
+
+def test_create_tasks_posts_batch_payload(monkeypatch) -> None:
+    client = SecurITMClient(base_url="https://example.test", token="token")
+    captured = {}
+
+    class _Response:
+        content = b"1"
+        is_redirect = False
+        is_permanent_redirect = False
+        headers = {}
+        status_code = 200
+        url = "https://example.test/api/v2/tasks/create"
+        text = '{"ok":true}'
+
+        def json(self):
+            return {"ok": True}
+
+    def _post(url, **kwargs):
+        captured["url"] = url
+        captured["json"] = kwargs["json"]
+        captured["allow_redirects"] = kwargs["allow_redirects"]
+        return _Response()
+
+    monkeypatch.setattr(client.session, "post", _post)
+    monkeypatch.setattr(client, "_raise_for_status", lambda response: None)
+
+    created = client.create_tasks(
+        [
+            {"name": "Task 1", "is_done": 0},
+            {"name": "Task 2", "is_done": 0},
+        ],
+        payload_key="tasks",
+    )
+
+    assert created == {"ok": True}
+    assert captured == {
+        "url": "https://example.test/api/v2/tasks/create",
+        "json": {
+            "tasks": [
+                {"name": "Task 1", "is_done": 0},
+                {"name": "Task 2", "is_done": 0},
+            ]
+        },
+        "allow_redirects": False,
+    }
