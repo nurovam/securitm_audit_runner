@@ -88,11 +88,11 @@ securitm:
     responsible_uuid: ""
     fallback_output_json: "securitm-task-fallback.json"
     deduplicate: true
-    # Create one aggregate task for all FAIL results with one POST.
-    # This reduces request count and helps avoid 429. The SecurITM API rejected
-    # a multi-task wrapper payload, so this mode creates one task, not many.
-    batch_create: false
-    batch_name_template: "[FAIL] audit findings for {hostname}"
+    # Keep every FAIL as a separate task, but handle SecurITM 429 rate limits.
+    rate_limit_retries: 3
+    rate_limit_backoff: 60
+    request_batch_size: 20
+    request_batch_pause: 60
     priority: 2
     deadline_days: 7
     name_template: "[{status}] {check_id}"

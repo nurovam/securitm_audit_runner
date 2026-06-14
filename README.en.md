@@ -182,15 +182,16 @@ Important config keys:
 - `securitm.tasks.responsible_uuid`
 - `securitm.tasks.fallback_output_json`
 - `securitm.tasks.deduplicate`
-- `securitm.tasks.batch_create`
-- `securitm.tasks.batch_name_template`
+- `securitm.tasks.rate_limit_retries`
+- `securitm.tasks.rate_limit_backoff`
+- `securitm.tasks.request_batch_size`
+- `securitm.tasks.request_batch_pause`
 
-`securitm.tasks.batch_create` is an explicit experimental mode for tenants where many
-single-task requests hit `429 Too Many Requests`. In this mode the agent buffers all
-`FAIL` findings into one aggregate task and sends one `POST` to the cloud
-`/api/v2/tasks/create` endpoint. A real API check showed that the endpoint rejects
-`{"tasks": [...]}` multi-task payloads and requires a top-level `name`, so this mode
-creates one task with multiple findings in its description, not many tasks in one POST.
+Every `FAIL` result is still created as a separate task, so each check can keep its own
+status and metrics. If SecurITM returns `429 Too Many Requests`, the agent retries the
+same task after `Retry-After` or a configured backoff. It can also pause after each
+`request_batch_size` task submissions; for the current cloud scenario, `20` is the
+recommended starting point.
 
 ## Known Limitations
 

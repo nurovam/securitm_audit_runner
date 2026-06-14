@@ -13,7 +13,7 @@ def test_create_task_if_missing_returns_created_marker_when_response_empty(monke
         "assets": ["asset-uuid"],
     }
 
-    monkeypatch.setattr(client, "create_task", lambda task_payload: {})
+    monkeypatch.setattr(client, "create_task", lambda task_payload, **kwargs: {})
     monkeypatch.setattr(client, "find_open_task", lambda name, host_name=None: None)
 
     task, created = client.create_task_if_missing(payload)
@@ -29,7 +29,7 @@ def test_create_task_if_missing_returns_created_task_object(monkeypatch) -> None
         "assets": ["asset-uuid"],
     }
 
-    monkeypatch.setattr(client, "create_task", lambda task_payload: {"uuid": "task-created"})
+    monkeypatch.setattr(client, "create_task", lambda task_payload, **kwargs: {"uuid": "task-created"})
     monkeypatch.setattr(client, "find_open_task", lambda name, host_name=None: None)
 
     task, created = client.create_task_if_missing(payload)
@@ -51,7 +51,7 @@ def test_create_task_if_missing_can_skip_precheck_lookup(monkeypatch) -> None:
         return {"uuid": "task-existing"}
 
     monkeypatch.setattr(client, "find_open_task", _find_open_task)
-    monkeypatch.setattr(client, "create_task", lambda task_payload: {"uuid": "task-created"})
+    monkeypatch.setattr(client, "create_task", lambda task_payload, **kwargs: {"uuid": "task-created"})
 
     task, created = client.create_task_if_missing(payload, deduplicate=False)
 
@@ -70,7 +70,7 @@ def test_create_task_if_missing_returns_created_marker_when_post_returns_task_li
     monkeypatch.setattr(
         client,
         "create_task",
-        lambda task_payload: {
+        lambda task_payload, **kwargs: {
             "data": {
                 "total": 1,
                 "objects": [{"uuid": "task-old", "name": "Old task"}],
@@ -97,7 +97,7 @@ def test_create_task_if_missing_returns_existing_task_before_post(monkeypatch) -
         "find_open_task",
         lambda name, host_name=None: {"uuid": "task-existing", "name": name, "is_done": False},
     )
-    monkeypatch.setattr(client, "create_task", lambda task_payload: {"uuid": "task-created"})
+    monkeypatch.setattr(client, "create_task", lambda task_payload, **kwargs: {"uuid": "task-created"})
 
     task, created = client.create_task_if_missing(payload)
 
@@ -224,7 +224,7 @@ def test_create_task_if_missing_raises_when_precheck_lookup_fails(monkeypatch) -
         raise requests.HTTPError("unprocessable", response=response)
 
     monkeypatch.setattr(client, "find_open_task", _raise_bad_request)
-    monkeypatch.setattr(client, "create_task", lambda task_payload: {"uuid": "task-created"})
+    monkeypatch.setattr(client, "create_task", lambda task_payload, **kwargs: {"uuid": "task-created"})
 
     try:
         client.create_task_if_missing(payload)
@@ -422,3 +422,90 @@ def test_create_task_reposts_after_redirect(monkeypatch) -> None:
         "https://example.test/api/v2/tasks/",
     ]
 
+
+def test_create_task_retries_after_rate_limit(monkeypatch) -> None:
+    client = SecurITMClient(base_url="https://example.test", token="token")
+    sleeps = []
+
+    class _RateLimitedResponse:
+        content = b"1"
+        is_redirect = False
+        is_permanent_redirect = False
+        headers = {"Retry-After": "2"}
+        status_code = 429
+        url = "https://example.test/api/v2/tasks/create"
+        text = '{"error":"rate limited"}'
+
+        def json(self):
+            return {"error": "rate limited"}
+
+    class _CreatedResponse:
+        content = b"1"
+        is_redirect = False
+        is_permanent_redirect = False
+        headers = {}
+        status_code = 200
+        url = "https://example.test/api/v2/tasks/create"
+        text = '{"uuid":"task-1"}'
+
+        def json(self):
+            return {"uuid": "task-1", "name": "Task 1"}
+
+    responses = [_RateLimitedResponse(), _CreatedResponse()]
+
+    def _post(url, **kwargs):
+        return responses.pop(0)
+
+    def _raise_for_status(response):
+        if response.status_code == 429:
+            raise requests.HTTPError("rate limited", response=response)
+
+    monkeypatch.setattr(client.session, "post", _post)
+    monkeypatch.setattr(client, "_raise_for_status", _raise_for_status)
+    monkeypatch.setattr("securitm_audit_agent.integrations.securitm.time.sleep", sleeps.append)
+
+    created = client.create_task(
+        {"name": "Task 1", "is_done": 0},
+        rate_limit_retries=1,
+        rate_limit_backoff=30,
+    )
+
+    assert created["uuid"] == "task-1"
+    assert sleeps == [2.0]
+
+
+def test_create_task_raises_after_rate_limit_retries_exhausted(monkeypatch) -> None:
+    client = SecurITMClient(base_url="https://example.test", token="token")
+    sleeps = []
+
+    class _RateLimitedResponse:
+        content = b"1"
+        is_redirect = False
+        is_permanent_redirect = False
+        headers = {}
+        status_code = 429
+        url = "https://example.test/api/v2/tasks/create"
+        text = '{"error":"rate limited"}'
+
+        def json(self):
+            return {"error": "rate limited"}
+
+    def _raise_for_status(response):
+        raise requests.HTTPError("rate limited", response=response)
+
+    monkeypatch.setattr(client.session, "post", lambda *args, **kwargs: _RateLimitedResponse())
+    monkeypatch.setattr(client, "_raise_for_status", _raise_for_status)
+    monkeypatch.setattr("securitm_audit_agent.integrations.securitm.time.sleep", sleeps.append)
+
+    try:
+        client.create_task(
+            {"name": "Task 1", "is_done": 0},
+            rate_limit_retries=1,
+            rate_limit_backoff=3,
+        )
+    except requests.HTTPError as exc:
+        assert "rate limited" in str(exc)
+    else:
+        raise AssertionError("Expected HTTPError")
+
+    assert sleeps == [3]
