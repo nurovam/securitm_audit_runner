@@ -20,11 +20,20 @@ securitm:
   base_url: "https://service.securitm.ru"
   token_env: "SECURITM_TOKEN"
   verify_ssl: true
+  timeout: 30
+  retries: 1
+  retry_backoff: 0.5
+  fail_on_sync_error: true
   assets:
     asset_type_slug: "computer-xxx"
     import_template: "Audit Agent Computers"
     name_field: "name"
     import_name_field: "Название"
+    visibility_retries: 3
+    visibility_backoff: 1.0
+    lookup_page_size: 100
+    lookup_max_pages: 10
+    lookup_max_items: 1000
     import_fields:
       Название: "{hostname}"
       Hostname: "{hostname}"
@@ -35,6 +44,12 @@ securitm:
     author_uuid: ""
     responsible_uuid: ""
     fallback_output_json: "securitm-task-fallback.screencast.json"
+    deduplicate: true
+    rate_limit_retries: 3
+    rate_limit_backoff: 60
+    request_batch_size: 20
+    request_batch_pause: 60
+    local_lock_dir: "/tmp/securitm-audit-agent"
     priority: 2
     deadline_days: 7
     name_template: "[{status}] {check_id}"
