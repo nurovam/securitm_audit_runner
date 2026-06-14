@@ -134,6 +134,81 @@ def _build_task_payload(
     return payload
 
 
+def _add_common_task_fields(
+    payload: Dict[str, Any],
+    tasks_cfg: Mapping[str, Any],
+    asset_uuid: Optional[str],
+) -> Dict[str, Any]:
+    author_uuid = tasks_cfg.get("author_uuid") or None
+    responsible_uuid = tasks_cfg.get("responsible_uuid") or None
+    priority = tasks_cfg.get("priority")
+    deadline_days = tasks_cfg.get("deadline_days")
+
+    if author_uuid:
+        payload["author_uuid"] = author_uuid
+    if responsible_uuid:
+        payload["responsible_uuid"] = responsible_uuid
+    if priority is not None:
+        payload["priority"] = int(priority)
+    if deadline_days:
+        deadline = date.today() + timedelta(days=int(deadline_days))
+        payload["deadline_at"] = deadline.strftime("%d.%m.%Y")
+    if asset_uuid:
+        payload["assets"] = [asset_uuid]
+    return payload
+
+
+def _build_aggregate_task_payload(
+    results,
+    tasks_cfg: Mapping[str, Any],
+    host: Mapping[str, Any],
+    asset_uuid: Optional[str],
+) -> Dict[str, Any]:
+    fail_results = [result for result in results if result.status == Status.FAIL]
+    author_name = tasks_cfg.get("author_name", "audit_agent")
+    desc_max_length = int(tasks_cfg.get("desc_max_length", 5000))
+    name_template = tasks_cfg.get("batch_name_template", "[FAIL] audit findings for {hostname}")
+    values = {
+        "author": author_name,
+        "hostname": host.get("hostname") or "",
+        "fqdn": host.get("fqdn") or "",
+        "ip": host.get("ip") or "",
+        "fail_count": len(fail_results),
+    }
+    safe_values = _SafeFormatValues(values)
+    name = _decode_template(name_template).format_map(safe_values)
+
+    lines = [
+        f"Author: {author_name}",
+        f"Host: {values['hostname']}",
+        f"FQDN: {values['fqdn']}",
+        f"IP: {values['ip']}",
+        f"Findings: {len(fail_results)}",
+        "",
+    ]
+    for index, result in enumerate(fail_results, start=1):
+        lines.extend(
+            [
+                f"{index}. {result.check_id} [{result.severity}]",
+                f"Status: {result.status.value}",
+                f"Message: {result.message}",
+                f"Evidence: {result.evidence or ''}",
+                f"Remediation: {result.remediation}",
+                "",
+            ]
+        )
+    desc = "\n".join(lines)
+    if len(desc) > desc_max_length:
+        desc = desc[:desc_max_length]
+
+    payload: Dict[str, Any] = {
+        "name": name,
+        "desc": desc,
+        "is_done": 0,
+    }
+    return _add_common_task_fields(payload, tasks_cfg, asset_uuid)
+
+
 def _load_plugins(registry: CheckRegistry, plugins: Any) -> None:
     if not plugins:
         return
@@ -163,9 +238,8 @@ def _sync_fail_tasks(
     можно сохранить в fallback-файл для ручной обработки.
     """
     batch_create = bool(tasks_cfg.get("batch_create", False))
-    batch_payload_key = str(tasks_cfg.get("batch_payload_key", "tasks") or "tasks")
     if batch_create:
-        return _sync_fail_tasks_batch(client, report, tasks_cfg, host, asset_uuid, batch_payload_key)
+        return _sync_fail_tasks_batch(client, report, tasks_cfg, host, asset_uuid)
 
     unsynced: List[Dict[str, Any]] = []
     for result in report.results:
@@ -224,43 +298,51 @@ def _sync_fail_tasks_batch(
     tasks_cfg: Mapping[str, Any],
     host: Mapping[str, Any],
     asset_uuid: Optional[str],
-    payload_key: str,
 ) -> List[Dict[str, Any]]:
-    payloads: List[Dict[str, Any]] = []
-    task_records: List[Dict[str, Any]] = []
-    for result in report.results:
-        if result.status != Status.FAIL:
-            continue
-        payload = _build_task_payload(result, tasks_cfg, host, asset_uuid)
-        payloads.append(payload)
-        task_records.append(
-            {
-                "check_id": result.check_id,
-                "host": dict(host),
-                "payload": payload,
-            }
-        )
+    fail_results = [result for result in report.results if result.status == Status.FAIL]
 
-    if not payloads:
+    if not fail_results:
         return []
 
-    if tasks_cfg.get("deduplicate", True):
-        logging.warning(
-            "SecurITM batch task creation skips per-task deduplication; "
-            "disable batch_create if strict duplicate avoidance is required"
-        )
-    logging.debug("Task batch sync payload summary count=%s key=%s", len(payloads), payload_key)
+    payload = _build_aggregate_task_payload(fail_results, tasks_cfg, host, asset_uuid)
+    logging.debug(
+        "Task batch sync aggregate payload summary count=%s name=%s has_asset=%s desc_length=%s",
+        len(fail_results),
+        payload.get("name"),
+        bool(payload.get("assets")),
+        len(str(payload.get("desc") or "")),
+    )
 
     try:
-        client.create_tasks(payloads, payload_key=payload_key)
+        _task, created = client.create_task_if_missing(
+            payload,
+            deduplicate=bool(tasks_cfg.get("deduplicate", True)),
+        )
     except requests.HTTPError as exc:
         logging.error("Failed to sync task batch: %s", exc)
-        return [{**record, "error": str(exc)} for record in task_records]
+        return [
+            {
+                "check_id": "aggregate_failures",
+                "host": dict(host),
+                "payload": payload,
+                "error": str(exc),
+            }
+        ]
     except (requests.RequestException, RuntimeError, ValueError) as exc:
         logging.error("Failed to sync task batch: %s", exc)
-        return [{**record, "error": str(exc)} for record in task_records]
+        return [
+            {
+                "check_id": "aggregate_failures",
+                "host": dict(host),
+                "payload": payload,
+                "error": str(exc),
+            }
+        ]
 
-    logging.info("Created task batch with %s tasks", len(payloads))
+    if created:
+        logging.info("Created aggregate task for %s failed checks", len(fail_results))
+    else:
+        logging.info("Aggregate task already exists and is still open; skipping duplicate creation")
     return []
 
 

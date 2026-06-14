@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from securitm_audit_agent.cli import (
     _build_asset_blocked_tasks,
+    _build_aggregate_task_payload,
     _build_task_payload,
     _render_fields,
     _sync_fail_tasks_batch,
@@ -109,14 +110,14 @@ class FakeBatchTaskClient:
     def __init__(self, error: Exception | None = None) -> None:
         self.error = error
         self.payloads = []
-        self.payload_key = None
+        self.deduplicate = []
 
-    def create_tasks(self, payloads, payload_key="tasks"):
-        self.payloads.append(payloads)
-        self.payload_key = payload_key
+    def create_task_if_missing(self, payload, deduplicate=True):
+        self.payloads.append(payload)
+        self.deduplicate.append(deduplicate)
         if self.error:
             raise self.error
-        return {"ok": True}
+        return {"uuid": "task-1"}, True
 
 
 def test_sync_fail_tasks_returns_unsynced_payloads_on_error(caplog) -> None:
@@ -144,7 +145,40 @@ def test_sync_fail_tasks_returns_unsynced_payloads_on_error(caplog) -> None:
     assert "Failed to sync task for check_failed" in caplog.text
 
 
-def test_sync_fail_tasks_batch_posts_all_fail_payloads_once(caplog) -> None:
+def test_build_aggregate_task_payload_includes_all_failed_checks() -> None:
+    results = [
+        SimpleNamespace(
+            check_id="check_failed_1",
+            status=Status.FAIL,
+            message="msg 1",
+            evidence="evidence 1",
+            remediation="fix 1",
+            severity="high",
+        ),
+        SimpleNamespace(
+            check_id="check_failed_2",
+            status=Status.FAIL,
+            message="msg 2",
+            evidence="evidence 2",
+            remediation="fix 2",
+            severity="medium",
+        ),
+    ]
+
+    payload = _build_aggregate_task_payload(
+        results,
+        {"author_name": "agent", "batch_name_template": "[FAIL] {fail_count} findings on {hostname}"},
+        {"hostname": "host", "fqdn": "host.local", "ip": "127.0.0.1"},
+        "asset-1",
+    )
+
+    assert payload["name"] == "[FAIL] 2 findings on host"
+    assert payload["assets"] == ["asset-1"]
+    assert "check_failed_1" in payload["desc"]
+    assert "check_failed_2" in payload["desc"]
+
+
+def test_sync_fail_tasks_batch_posts_one_aggregate_task(caplog) -> None:
     report = SimpleNamespace(
         results=[
             SimpleNamespace(
@@ -182,17 +216,15 @@ def test_sync_fail_tasks_batch_posts_all_fail_payloads_once(caplog) -> None:
             {"author_name": "agent", "deduplicate": False},
             {"hostname": "host"},
             "asset-1",
-            "tasks",
         )
 
     assert unsynced == []
-    assert client.payload_key == "tasks"
     assert len(client.payloads) == 1
-    assert [payload["name"] for payload in client.payloads[0]] == [
-        "[FAIL] check_failed_1",
-        "[FAIL] check_failed_2",
-    ]
-    assert "Created task batch with 2 tasks" in caplog.text
+    assert client.payloads[0]["assets"] == ["asset-1"]
+    assert "check_failed_1" in client.payloads[0]["desc"]
+    assert "check_failed_2" in client.payloads[0]["desc"]
+    assert client.deduplicate == [False]
+    assert "Created aggregate task for 2 failed checks" in caplog.text
 
 
 def test_sync_fail_tasks_uses_batch_mode_when_enabled() -> None:
@@ -216,7 +248,6 @@ def test_sync_fail_tasks_uses_batch_mode_when_enabled() -> None:
         {
             "author_name": "agent",
             "batch_create": True,
-            "batch_payload_key": "tasks",
             "deduplicate": False,
         },
         {"hostname": "host"},
@@ -225,7 +256,7 @@ def test_sync_fail_tasks_uses_batch_mode_when_enabled() -> None:
 
     assert unsynced == []
     assert len(client.payloads) == 1
-    assert client.payloads[0][0]["assets"] == ["asset-1"]
+    assert client.payloads[0]["assets"] == ["asset-1"]
 
 
 def test_sync_fail_tasks_batch_returns_all_payloads_on_error() -> None:
@@ -257,12 +288,13 @@ def test_sync_fail_tasks_batch_returns_all_payloads_on_error() -> None:
         {"author_name": "agent", "deduplicate": False},
         {"hostname": "host"},
         "asset-1",
-        "tasks",
     )
 
-    assert len(unsynced) == 2
-    assert [item["check_id"] for item in unsynced] == ["check_failed_1", "check_failed_2"]
-    assert all(item["error"] == "batch failed" for item in unsynced)
+    assert len(unsynced) == 1
+    assert unsynced[0]["check_id"] == "aggregate_failures"
+    assert unsynced[0]["error"] == "batch failed"
+    assert "check_failed_1" in unsynced[0]["payload"]["desc"]
+    assert "check_failed_2" in unsynced[0]["payload"]["desc"]
 
 
 def test_write_unsynced_tasks_writes_json_file(tmp_path) -> None:

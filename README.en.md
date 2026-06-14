@@ -183,14 +183,14 @@ Important config keys:
 - `securitm.tasks.fallback_output_json`
 - `securitm.tasks.deduplicate`
 - `securitm.tasks.batch_create`
-- `securitm.tasks.batch_payload_key`
+- `securitm.tasks.batch_name_template`
 
 `securitm.tasks.batch_create` is an explicit experimental mode for tenants where many
 single-task requests hit `429 Too Many Requests`. In this mode the agent buffers all
-`FAIL` task payloads and sends one `POST` to the cloud `/api/v2/tasks/create` endpoint.
-Per-task deduplication is skipped in batch mode because it requires separate
-`GET /api/v2/tasks` requests. The public SecurITM docs describe single-task `POST`,
-so validate batch mode in your tenant before relying on it.
+`FAIL` findings into one aggregate task and sends one `POST` to the cloud
+`/api/v2/tasks/create` endpoint. A real API check showed that the endpoint rejects
+`{"tasks": [...]}` multi-task payloads and requires a top-level `name`, so this mode
+creates one task with multiple findings in its description, not many tasks in one POST.
 
 ## Known Limitations
 

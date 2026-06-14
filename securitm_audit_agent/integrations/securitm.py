@@ -159,49 +159,6 @@ class SecurITMClient:
         self._raise_for_status(response)
         return response.json() if response.content else {}
 
-    def create_tasks(self, payloads: List[Dict[str, Any]], payload_key: str = "tasks") -> Dict[str, Any]:
-        """Creates multiple tasks with one POST request.
-
-        The public SecurITM task documentation describes single-task creation.
-        The cloud endpoint used by this project is `/api/v2/tasks/create`; batch
-        mode is therefore explicit and configurable from the CLI config.
-        """
-        if not payloads:
-            return {}
-        key = payload_key.strip() or "tasks"
-        payload = {key: payloads}
-        url = f"{self.base_url}/api/v2/tasks/create"
-        self.logger.debug("SecurITM POST tasks batch count=%s key=%s", len(payloads), key)
-        response = self.session.post(
-            url,
-            json=payload,
-            verify=self.verify_ssl,
-            timeout=self.timeout,
-            allow_redirects=False,
-        )
-        if getattr(response, "is_redirect", False) or getattr(response, "is_permanent_redirect", False):
-            location = response.headers.get("Location")
-            if not location:
-                raise RuntimeError("Task batch creation endpoint redirected without Location header")
-            redirect_url = urljoin(url, location)
-            self.logger.debug("SecurITM POST tasks batch redirect location=%s", redirect_url)
-            response = self.session.post(
-                redirect_url,
-                json=payload,
-                verify=self.verify_ssl,
-                timeout=self.timeout,
-                allow_redirects=False,
-            )
-        self.logger.debug(
-            "SecurITM POST tasks batch response status=%s url=%s content_type=%s body=%s",
-            getattr(response, "status_code", "unknown"),
-            getattr(response, "url", url),
-            response.headers.get("Content-Type") if getattr(response, "headers", None) else None,
-            self._short_text(getattr(response, "text", "")),
-        )
-        self._raise_for_status(response)
-        return response.json() if response.content else {}
-
     def get_tasks(
         self,
         filters: Optional[Dict[str, Any]] = None,
