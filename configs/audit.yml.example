@@ -88,6 +88,11 @@ securitm:
     responsible_uuid: ""
     fallback_output_json: "securitm-task-fallback.json"
     deduplicate: true
+    # Experimental cloud API mode: send all FAIL task payloads in one POST.
+    # This reduces request count and helps avoid 429, but skips per-task
+    # deduplication because the public API docs only describe single-task POST.
+    batch_create: false
+    batch_payload_key: "tasks"
     priority: 2
     deadline_days: 7
     name_template: "[{status}] {check_id}"
